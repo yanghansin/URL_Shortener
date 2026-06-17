@@ -179,16 +179,19 @@ paths:
                     detail: "custom_alias 'launch' is already taken"
         "503":
           description: |
-            The Global Counter service is unreachable; a short code could not
-            be auto-generated.
+            A required dependency is unreachable.  Two distinct causes:
 
-            This status applies **only** to auto-generated-code requests
-            (i.e., requests without `custom_alias`).  Custom alias requests
-            do not contact the Counter and are never affected by its
-            availability.
+            **Counter unavailable (auto-code path only):** the Global Counter
+            could not be reached to obtain a count.  Custom alias requests are
+            unaffected — they never contact the Counter.
 
-            The client should treat this as a transient error and retry the
-            full `POST /urls` request.
+            **Database unavailable (both paths):** the Postgres insert failed
+            due to a connection or pool error.  Unlike the Counter case, a DB
+            outage affects custom alias writes too, since every write must
+            persist to the database.
+
+            In both cases the client should treat this as a transient error
+            and retry the full `POST /urls` request.
           headers:
             X-Request-Id:
               $ref: "#/components/headers/XRequestId"
@@ -198,10 +201,15 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
               examples:
                 counter_down:
-                  summary: Counter unreachable
+                  summary: Counter unreachable (auto-code path)
                   value:
                     error: "service_unavailable"
                     detail: "code generation service is unreachable; retry the request"
+                db_down:
+                  summary: Database unreachable (both paths)
+                  value:
+                    error: "service_unavailable"
+                    detail: "database is unreachable; retry the request"
 
   /health:
     get:

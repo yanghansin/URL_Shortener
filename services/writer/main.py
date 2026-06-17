@@ -153,6 +153,9 @@ async def create_url(req: CreateUrlRequest):
     # -----------------------------------------------------------------------
     # Custom alias path — Counter is never called; DB constraint enforces uniqueness.
     # -----------------------------------------------------------------------
+    # Note: depends_on: service_healthy in docker-compose guarantees Postgres is
+    # healthy at *startup* only, not at request time.  A runtime DB outage must
+    # be handled here and returned as 503 rather than an unhandled 500.
     if req.custom_alias is not None:
         short_code = req.custom_alias
         try:
@@ -168,6 +171,15 @@ async def create_url(req: CreateUrlRequest):
                 content={
                     "error": "conflict",
                     "detail": f"custom_alias '{short_code}' is already taken",
+                },
+            )
+        except Exception as exc:
+            log.error("db_error", path="alias", error=str(exc))
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": "service_unavailable",
+                    "detail": "database is unreachable; retry the request",
                 },
             )
         log.info("url_created", path="alias", short_code=short_code)
@@ -220,6 +232,15 @@ async def create_url(req: CreateUrlRequest):
                             "detail": "could not mint a unique code after retries; try again",
                         },
                     )
+            except Exception as exc:
+                log.error("db_error", path="auto", attempt=attempt, error=str(exc))
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "error": "service_unavailable",
+                        "detail": "database is unreachable; retry the request",
+                    },
+                )
 
     return CreateUrlResponse(
         short_code=short_code,

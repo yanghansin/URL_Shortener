@@ -1,0 +1,245 @@
+openapi: "3.1.0"
+
+info:
+  title: Read Service
+  version: "1.0.0"
+  description: |
+    Resolves short codes to their original URLs and issues HTTP 302 redirects.
+
+    ## Why 302, not 301
+
+    All redirects use **302 Found**, never 301 Moved Permanently.
+
+    A 301 is cached indefinitely by browsers and forward proxies.  After the
+    first resolution the client never contacts this service again — the redirect
+    is served entirely from the local cache.  That would:
+
+    - **Break expiration:** a code cached as a 301 keeps redirecting after its
+      `expiration_time`, because the expiry check can only happen here.
+    - **Prevent revocation:** a deleted or overridden mapping would still
+      resolve from cache, with no way to invalidate it.
+    - **Defeat future analytics:** click events would never arrive.
+
+    302 ensures every redirect traverses this service, keeping the system in
+    full control of the mapping at all times.
+
+    ## Cache-aside read strategy
+
+    Every resolution follows this sequence:
+
+    1. **Redis lookup** — key = `short_code`, value = `original_url`.
+       - **Hit:** return 302 immediately.  No Postgres query.  A cache hit
+         implies the mapping exists and has not expired (see below).
+       - **Miss:** fall through to Postgres.
+    2. **Postgres query** — fetch the full row.
+       - Not found → 404.
+       - Found but expired → 410; do **not** backfill the cache.
+       - Found and valid → backfill Redis (with appropriate TTL), then 302.
+
+    The hot path (cache hit) is designed to complete in well under 100 ms.
+
+    ## Expiration handling
+
+    When backfilling Redis after a Postgres read the TTL is set to:
+
+    ```
+    TTL = min(DEFAULT_CACHE_TTL_SECONDS, seconds_until(expiration_time))
+    ```
+
+    This means:
+    - A non-expiring mapping uses the default TTL (operator-configured;
+      suggested default: 86 400 s / 24 h).
+    - An expiring mapping is evicted from the cache automatically at the
+      right moment — no active eviction or scheduled job needed.
+    - A **cache hit therefore implies the mapping has not yet expired**.
+      Expiration is checked explicitly only on the Postgres read path.
+
+    ## Reserved short-code namespace
+
+    Because redirects are served from the root (`/{short_code}`), every
+    operational path on this service occupies a short-code slot.  Literal
+    paths take routing precedence over `/{short_code}`, so `GET /health`
+    resolves to the health endpoint — but **"health" must also be a reserved
+    word in the Write Service** to prevent a user from registering it as a
+    custom alias, and to guarantee auto-generated base62 codes never collide
+    with it.
+
+    Any future operational path (e.g. `/metrics`, `/ready`) must be added to
+    the Write Service's reserved-code list at the same time it is added here.
+
+servers:
+  - url: http://reader:8003
+    description: |
+      Docker Compose service name (internal network).
+      In production, clients reach this via the API Gateway, which routes
+      read (redirect) requests here and injects X-Request-Id.
+
+paths:
+  /health:
+    get:
+      operationId: healthCheck
+      summary: Liveness check
+      description: |
+        Returns `200 ok` when the service can reach both Redis (cache) and
+        Postgres (backing store).  Returns `503` with the unreachable
+        dependency named.
+
+        This path is defined before `/{short_code}` and takes **routing
+        precedence** over it.  The string "health" must be reserved in the
+        Write Service so it is never issued as a short code.
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              examples:
+                healthy:
+                  value:
+                    status: "ok"
+        "503":
+          description: One or more dependencies are unreachable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              examples:
+                cache_down:
+                  value:
+                    status: "degraded"
+                    detail: "cache is unreachable"
+                db_down:
+                  value:
+                    status: "degraded"
+                    detail: "database is unreachable"
+
+  /{short_code}:
+    get:
+      operationId: resolveShortCode
+      summary: Resolve a short code and redirect to the original URL
+      description: |
+        Performs a cache-aside lookup and redirects the client to the original
+        URL associated with `short_code`.
+
+        **Cache hit path:** Redis returns `original_url` → 302 immediately.
+        A hit implies the mapping is valid and unexpired.
+
+        **Cache miss path:** Postgres is queried.  If the mapping is valid
+        and unexpired, Redis is backfilled with `TTL = min(default_ttl,
+        seconds_until_expiry)`, then 302.  If the mapping is expired, 410
+        is returned and the cache is not backfilled.  If the code is unknown,
+        404 is returned.
+      parameters:
+        - name: short_code
+          in: path
+          required: true
+          schema:
+            type: string
+          description: |
+            The base62-encoded short code, or a custom alias.  Must not be a
+            reserved operational path (e.g. "health").
+          example: "GD"
+      responses:
+        "302":
+          description: |
+            Short code resolved.  The client should follow the `Location`
+            header to the original URL.
+
+            The response body is empty.  Clients (browsers, HTTP libraries)
+            follow the redirect automatically.
+          headers:
+            Location:
+              required: true
+              description: The original URL to redirect to.
+              schema:
+                type: string
+                format: uri
+              example: "https://www.example.com/some/very/long/path?q=search"
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "404":
+          description: |
+            Short code does not exist in the database.
+
+            **Design note:** implementations may collapse 404 and 410 into a
+            single 404 to avoid revealing whether a code once existed (useful
+            if code enumeration is a concern).  This service distinguishes them
+            by default: 404 means the code was never issued; 410 means it was
+            issued but has since expired.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                not_found:
+                  summary: Code never existed
+                  value:
+                    error: "not_found"
+                    detail: "short code 'xyz' not found"
+        "410":
+          description: |
+            Short code was valid but its `expiration_time` has passed.
+
+            410 Gone is preferred over 404 here because it tells clients and
+            intermediary caches that the resource *existed* but is
+            intentionally no longer available — allowing them to purge cached
+            references rather than treating the absence as a transient error.
+
+            This response is only returned on the **Postgres-read path** (cache
+            miss).  Because expired entries are evicted from Redis automatically
+            via TTL, a cache hit always implies a non-expired mapping.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                expired:
+                  summary: Code exists but is past expiry
+                  value:
+                    error: "gone"
+                    detail: "short code 'promo' has expired"
+
+components:
+  headers:
+    XRequestId:
+      description: |
+        Echoed from the inbound `X-Request-Id` header (injected by the API
+        Gateway), or a freshly generated UUID4 if absent.  Present on every
+        response so the full call chain is traceable end-to-end.
+      schema:
+        type: string
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error, detail]
+      properties:
+        error:
+          type: string
+          description: Machine-readable error code.
+          enum:
+            - not_found
+            - gone
+        detail:
+          type: string
+          description: Human-readable explanation.
+      additionalProperties: false
+
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        detail:
+          type: string
+          description: Present only when status is degraded; names the unreachable dependency.
+      additionalProperties: false
