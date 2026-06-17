@@ -1,0 +1,239 @@
+openapi: "3.1.0"
+
+info:
+  title: Global Counter Service
+  version: "1.0.0"
+  description: |
+    Hands out contiguous, monotonically increasing blocks of integers that the
+    Write Service base62-encodes into short codes.
+
+    ## Allocation model
+
+    `POST /allocate` atomically reserves a contiguous block of `size` counts and
+    returns the inclusive start of that block.  The caller owns the range
+    `[start, start + size - 1]`.
+
+    **Uniqueness and ordering guarantees:** every issued block is globally unique,
+    monotonically increasing, and non-overlapping across concurrent callers.
+    Atomicity is provided by a single Redis `INCRBY` — because no two callers can
+    receive the same value from `INCRBY`, the blocks they derive from it are
+    guaranteed disjoint with no coordination required on the caller side.
+
+    **Naive mode** (initial implementation): callers request `size=1` and get a
+    single count per short-code creation.  Each write blocks on one round-trip to
+    this service.
+
+    **Range-allocation mode** (later refactor): callers request a larger block
+    (e.g. `size=1000`) and exhaust it locally before requesting the next one.
+    This decouples write availability from counter availability and eliminates
+    most round-trips.  The contract does not change between these two modes —
+    only the caller's requested size does.
+
+    ## Non-idempotency and gaps
+
+    Allocation is **not idempotent**.  A network timeout or a retried request
+    will consume an additional block, leaving a gap in the sequence.  Gaps are
+    acceptable: uniqueness is preserved because each issued count is still
+    globally unique.  Callers **must not** retry a failed allocation without
+    treating the result as potentially lost; they should instead request a fresh
+    block.
+
+    ## Failure behaviour
+
+    If the backing Redis store is unreachable the service returns `503`.  Write
+    Service callers should surface this as a transient error and let the client
+    retry the overall create-URL request.
+
+servers:
+  - url: http://counter:8001
+    description: Docker Compose service (internal network only)
+
+paths:
+  /allocate:
+    post:
+      operationId: allocateBlock
+      summary: Reserve a contiguous block of counts
+      description: |
+        Atomically increments the global counter by `size` and returns the
+        start of the reserved block.  The caller owns the inclusive range
+        `[start, start + size - 1]`.
+
+        This operation is **non-idempotent**: each call advances the counter
+        regardless of whether the caller successfully receives the response.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AllocateRequest"
+            examples:
+              naive_single:
+                summary: Naive mode — one count at a time
+                value:
+                  size: 1
+              range_allocation:
+                summary: Range-allocation mode — grab a block of 1000
+                value:
+                  size: 1000
+      responses:
+        "200":
+          description: Block successfully reserved
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AllocateResponse"
+              examples:
+                naive_single:
+                  summary: Response to a size=1 request
+                  value:
+                    start: 42
+                    size: 1
+                range_allocation:
+                  summary: Response to a size=1000 request (caller owns 1000–1999)
+                  value:
+                    start: 1000
+                    size: 1000
+        "400":
+          description: Invalid size parameter
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                size_zero:
+                  summary: size must be ≥ 1
+                  value:
+                    error: "invalid_request"
+                    detail: "size must be between 1 and 10000"
+                size_too_large:
+                  summary: size exceeds maximum
+                  value:
+                    error: "invalid_request"
+                    detail: "size must be between 1 and 10000"
+        "503":
+          description: Counter backend (Redis) is unavailable
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                redis_down:
+                  summary: Redis unreachable
+                  value:
+                    error: "counter_unavailable"
+                    detail: "backing store is unreachable; retry the request"
+
+  /health:
+    get:
+      operationId: healthCheck
+      summary: Liveness check
+      description: |
+        Returns `200 ok` when the service is running and can reach Redis.
+        Used by Docker Compose `healthcheck` and by downstream `depends_on`
+        conditions.  Returns `503` if Redis is unreachable.
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              examples:
+                healthy:
+                  value:
+                    status: "ok"
+        "503":
+          description: Service is unhealthy (Redis unreachable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              examples:
+                unhealthy:
+                  value:
+                    status: "degraded"
+                    detail: "backing store is unreachable"
+
+components:
+  headers:
+    XRequestId:
+      description: |
+        Echoed from the inbound `X-Request-Id` header, or a freshly generated
+        UUID4 if the caller did not supply one.  Present on every response so
+        the full call chain is traceable.
+      schema:
+        type: string
+
+  schemas:
+    AllocateRequest:
+      type: object
+      properties:
+        size:
+          type: integer
+          minimum: 1
+          maximum: 10000
+          default: 1
+          description: |
+            Number of contiguous counts to reserve.  Defaults to 1 (naive
+            mode).  Increase for range-allocation to reduce counter round-trips.
+      additionalProperties: false
+      example:
+        size: 1
+
+    AllocateResponse:
+      type: object
+      required: [start, size]
+      properties:
+        start:
+          type: integer
+          format: int64
+          minimum: 1
+          description: |
+            64-bit integer.  The first count in the reserved block; minimum
+            value is 1 (the counter begins at 0 and the first allocation
+            returns 1).  The caller owns the **inclusive** range
+            `[start, start + size - 1]`.
+        size:
+          type: integer
+          minimum: 1
+          description: Mirrors the requested size for caller convenience.
+      additionalProperties: false
+      example:
+        start: 42
+        size: 1
+
+    ErrorResponse:
+      type: object
+      required: [error, detail]
+      properties:
+        error:
+          type: string
+          description: Machine-readable error code.
+          enum:
+            - invalid_request
+            - counter_unavailable
+        detail:
+          type: string
+          description: Human-readable explanation.
+      additionalProperties: false
+
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        detail:
+          type: string
+          description: Present only when status is degraded.
+      additionalProperties: false

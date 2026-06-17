@@ -32,14 +32,23 @@ services:
   # App services — uncomment as each component is built and approved.
   # ---------------------------------------------------------------------------
 
-  # counter:
-  #   build: ./services/counter
-  #   env_file: .env
-  #   ports:
-  #     - "${COUNTER_PORT:-8001}:8001"
-  #   depends_on:
-  #     redis:
-  #       condition: service_healthy
+  counter:
+    build:
+      context: .
+      dockerfile: services/counter/Dockerfile
+    env_file: .env
+    ports:
+      - "${COUNTER_PORT:-8001}:8001"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
   # writer:
   #   build: ./services/writer
