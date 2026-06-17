@@ -1,0 +1,345 @@
+openapi: "3.1.0"
+
+info:
+  title: Write Service
+  version: "1.0.0"
+  description: |
+    Creates shortened URL mappings.
+
+    ## Deduplication policy
+
+    This service does **not** deduplicate.  Every `POST /urls` mints a new,
+    distinct `short_code`, even if an identical `url` has been submitted
+    before.  Uniqueness is enforced in one direction only: each `short_code`
+    maps to exactly one `original_url`.  Multiple `short_code`s pointing to
+    the same `original_url` is intentional and acceptable.
+
+    ## Code generation
+
+    **Auto-generated code (default):** the service calls the Global Counter
+    service (`POST /allocate` with `size=1`) and base62-encodes the returned
+    count.  Because each count from the Counter is globally unique and
+    monotonically increasing, no DB collision check is needed.
+
+    **Custom alias (when `custom_alias` is supplied):** the Counter is
+    **not called** and no counter value is consumed.  The alias is written
+    directly as `short_code`, relying on the database `PRIMARY KEY` unique
+    constraint to reject duplicates.  A conflict returns **409 Conflict**.
+
+    ## Short URL construction
+
+    `short_url` is assembled as `{SHORT_BASE_URL}/{short_code}`, where
+    `SHORT_BASE_URL` is an operator-configured environment variable
+    (e.g. `https://short.ly`).  Its value is not part of this contract.
+
+    ## Transient failure surface
+
+    If the Global Counter is unreachable while generating an auto-code, the
+    service returns **503 service_unavailable**.  Custom alias requests are
+    unaffected by Counter availability — they never contact it.
+
+servers:
+  - url: http://writer:8002
+    description: |
+      Docker Compose service name (internal network).
+      In production, clients reach this via the API Gateway, which
+      proxies write requests here and injects X-Request-Id.
+
+paths:
+  /urls:
+    post:
+      operationId: createUrl
+      summary: Create a shortened URL mapping
+      description: |
+        Validates the request, obtains a unique short code (counter or custom
+        alias), persists the mapping to the database, and returns the full
+        record including the ready-to-use `short_url`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateUrlRequest"
+            examples:
+              auto_code:
+                summary: Auto-generated code (minimal request)
+                value:
+                  url: "https://www.example.com/some/very/long/path?q=search"
+              custom_alias:
+                summary: User-supplied alias
+                value:
+                  url: "https://www.example.com/product/launch"
+                  custom_alias: "launch"
+              with_expiration:
+                summary: Auto-code with expiration
+                value:
+                  url: "https://www.example.com/promo"
+                  expiration_time: "2026-12-31T23:59:59Z"
+              custom_with_expiration:
+                summary: Custom alias with expiration
+                value:
+                  url: "https://www.example.com/sale"
+                  custom_alias: "blackfriday"
+                  expiration_time: "2026-11-29T23:59:59Z"
+      responses:
+        "201":
+          description: Mapping created successfully
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateUrlResponse"
+              examples:
+                auto_code:
+                  summary: Auto-generated code
+                  value:
+                    short_code: "1"
+                    short_url: "https://short.ly/1"
+                    original_url: "https://www.example.com/some/very/long/path?q=search"
+                    expiration_time: null
+                    created_at: "2026-06-17T10:00:00Z"
+                custom_alias:
+                  summary: Custom alias accepted
+                  value:
+                    short_code: "launch"
+                    short_url: "https://short.ly/launch"
+                    original_url: "https://www.example.com/product/launch"
+                    expiration_time: null
+                    created_at: "2026-06-17T10:00:00Z"
+                with_expiration:
+                  summary: Expiration echoed back in response
+                  value:
+                    short_code: "2"
+                    short_url: "https://short.ly/2"
+                    original_url: "https://www.example.com/promo"
+                    expiration_time: "2026-12-31T23:59:59Z"
+                    created_at: "2026-06-17T10:00:00Z"
+        "400":
+          description: |
+            Invalid request.  Possible reasons:
+
+            - `url` is missing.
+            - `url` is syntactically malformed (cannot be parsed as a URL).
+            - `url` uses a non-http/https scheme (`ftp://`, `data:`, `javascript:`, etc.).
+            - `expiration_time` is syntactically invalid (not ISO 8601 / RFC 3339).
+            - `expiration_time` is in the past (not strictly in the future at request time).
+            - `custom_alias` contains characters outside the allowed set.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                bad_scheme:
+                  summary: Non-http(s) scheme
+                  value:
+                    error: "invalid_request"
+                    detail: "url must use http or https scheme"
+                malformed_url:
+                  summary: URL cannot be parsed
+                  value:
+                    error: "invalid_request"
+                    detail: "url is not a valid URL"
+                past_expiration:
+                  summary: Expiration already in the past
+                  value:
+                    error: "invalid_request"
+                    detail: "expiration_time must be in the future"
+                invalid_alias_chars:
+                  summary: Alias contains disallowed characters
+                  value:
+                    error: "invalid_request"
+                    detail: "custom_alias may only contain letters, digits, hyphens, and underscores (1–64 characters)"
+        "409":
+          description: |
+            The requested `custom_alias` is already in use.
+
+            Custom aliases bypass the Global Counter and are inserted directly
+            as `short_code`.  The database PRIMARY KEY constraint detects
+            duplicates.  No counter value was consumed.
+
+            Clients must choose a different alias or omit `custom_alias` to
+            receive an auto-generated code instead.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                alias_taken:
+                  summary: Alias already exists
+                  value:
+                    error: "conflict"
+                    detail: "custom_alias 'launch' is already taken"
+        "503":
+          description: |
+            The Global Counter service is unreachable; a short code could not
+            be auto-generated.
+
+            This status applies **only** to auto-generated-code requests
+            (i.e., requests without `custom_alias`).  Custom alias requests
+            do not contact the Counter and are never affected by its
+            availability.
+
+            The client should treat this as a transient error and retry the
+            full `POST /urls` request.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                counter_down:
+                  summary: Counter unreachable
+                  value:
+                    error: "service_unavailable"
+                    detail: "code generation service is unreachable; retry the request"
+
+  /health:
+    get:
+      operationId: healthCheck
+      summary: Liveness check
+      description: |
+        Returns `200 ok` when the service is running and can reach both the
+        database and the Global Counter.  Used by Docker Compose
+        `healthcheck` and downstream `depends_on` conditions.
+
+        Returns `503` with a `detail` field identifying which dependency is
+        unreachable.
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              examples:
+                healthy:
+                  value:
+                    status: "ok"
+        "503":
+          description: One or more dependencies are unreachable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              examples:
+                db_down:
+                  value:
+                    status: "degraded"
+                    detail: "database is unreachable"
+                counter_down:
+                  value:
+                    status: "degraded"
+                    detail: "counter service is unreachable"
+
+components:
+  headers:
+    XRequestId:
+      description: |
+        Echoed from the inbound `X-Request-Id` header (injected by the API
+        Gateway), or a freshly generated UUID4 if absent.  Present on every
+        response so the full request chain is traceable end-to-end.
+      schema:
+        type: string
+
+  schemas:
+    CreateUrlRequest:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          format: uri
+          description: |
+            The long URL to shorten.  Must be syntactically valid and use the
+            `http` or `https` scheme.  Other schemes (`ftp`, `data`,
+            `javascript`, etc.) are rejected with 400.
+        custom_alias:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,64}$"
+          description: |
+            Optional desired short code.  When supplied:
+            - The Global Counter is **not** called (no counter value consumed).
+            - The alias is inserted as `short_code` directly.
+            - A database conflict returns 409; the client must choose another.
+
+            Allowed characters: ASCII letters, digits, hyphens (`-`), and
+            underscores (`_`).  Length: 1–64 characters.
+        expiration_time:
+          type: string
+          format: date-time
+          description: |
+            Optional absolute expiration in ISO 8601 / RFC 3339 format
+            (e.g. `2026-12-31T23:59:59Z`).  Must be strictly in the future
+            at request time.  After this timestamp, the Read Service treats
+            the code as not found and returns 410 Gone.
+      additionalProperties: false
+
+    CreateUrlResponse:
+      type: object
+      required: [short_code, short_url, original_url, created_at]
+      properties:
+        short_code:
+          type: string
+          description: |
+            The unique identifier embedded in the short URL.  Either the
+            base62-encoded counter value or the supplied `custom_alias`.
+        short_url:
+          type: string
+          format: uri
+          description: |
+            Fully-formed redirect URL ready to share.  Constructed as
+            `{SHORT_BASE_URL}/{short_code}` where `SHORT_BASE_URL` is set
+            by the operator via environment variable.
+        original_url:
+          type: string
+          format: uri
+          description: The long URL echoed from the request.
+        expiration_time:
+          type: ["string", "null"]
+          format: date-time
+          description: |
+            Expiration timestamp echoed from the request, or `null` if no
+            expiration was requested.
+        created_at:
+          type: string
+          format: date-time
+          description: Server-assigned creation timestamp (UTC).
+      additionalProperties: false
+
+    ErrorResponse:
+      type: object
+      required: [error, detail]
+      properties:
+        error:
+          type: string
+          description: Machine-readable error code.
+          enum:
+            - invalid_request
+            - conflict
+            - service_unavailable
+        detail:
+          type: string
+          description: Human-readable explanation suitable for display or logging.
+      additionalProperties: false
+
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        detail:
+          type: string
+          description: Present only when status is degraded; names the unavailable dependency.
+      additionalProperties: false
