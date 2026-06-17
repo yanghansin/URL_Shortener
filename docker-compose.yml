@@ -1,0 +1,81 @@
+services:
+  postgres:
+    image: postgres:16
+    env_file: .env
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:7
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  # ---------------------------------------------------------------------------
+  # App services — uncomment as each component is built and approved.
+  # ---------------------------------------------------------------------------
+
+  # counter:
+  #   build: ./services/counter
+  #   env_file: .env
+  #   ports:
+  #     - "${COUNTER_PORT:-8001}:8001"
+  #   depends_on:
+  #     redis:
+  #       condition: service_healthy
+
+  # writer:
+  #   build: ./services/writer
+  #   env_file: .env
+  #   ports:
+  #     - "${WRITER_PORT:-8002}:8002"
+  #   depends_on:
+  #     postgres:
+  #       condition: service_healthy
+  #     redis:
+  #       condition: service_healthy
+  #     counter:
+  #       condition: service_healthy
+
+  # reader:
+  #   build: ./services/reader
+  #   env_file: .env
+  #   ports:
+  #     - "${READER_PORT:-8003}:8003"
+  #   depends_on:
+  #     postgres:
+  #       condition: service_healthy
+  #     redis:
+  #       condition: service_healthy
+
+  # gateway:
+  #   build: ./gateway
+  #   env_file: .env
+  #   ports:
+  #     - "${GATEWAY_PORT:-8000}:8000"
+  #   depends_on:
+  #     writer:
+  #       condition: service_healthy
+  #     reader:
+  #       condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:
