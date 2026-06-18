@@ -1,7 +1,9 @@
 """Write Service — creates shortened URL mappings."""
 
+import asyncio
 import os
 import re
+import traceback
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -9,7 +11,7 @@ from urllib.parse import urlparse
 import asyncpg
 import httpx
 import structlog
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -24,6 +26,20 @@ COUNTER_URL = os.environ["COUNTER_URL"].rstrip("/")
 SHORT_BASE_URL = os.environ["SHORT_BASE_URL"].rstrip("/")
 ALIAS_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MAX_COLLISION_RETRIES = 3
+
+# Short codes that are reserved because the Read Service exposes them as
+# operational paths at the root.  Must be rejected as custom aliases AND
+# skipped by the auto-code path.
+RESERVED = frozenset({"health"})
+
+# Asyncpg / OS errors that indicate a transient infrastructure failure.
+# Only these become 503.  Anything else propagates to the 500 handler so
+# unexpected bugs are not silently relabelled as "retry later".
+_DB_TRANSIENT = (
+    asyncpg.PostgresConnectionError,  # dropped/refused connections
+    asyncio.TimeoutError,              # pool acquire or query timeout
+    OSError,                           # OS-level network failures (includes ConnectionRefusedError)
+)
 
 _pool: asyncpg.Pool
 _http: httpx.AsyncClient
@@ -44,6 +60,21 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Write Service", lifespan=lifespan)
 app.add_middleware(RequestIdMiddleware)
+
+
+@app.exception_handler(Exception)
+async def _unhandled_error(_request: Request, exc: Exception) -> JSONResponse:
+    # Catches anything that is NOT a known transient error.  Logs the full
+    # traceback so genuine bugs are visible, rather than swallowed as 503.
+    log.error(
+        "unhandled_error",
+        error=str(exc),
+        traceback=traceback.format_exc(),
+    )
+    return JSONResponse(
+        status_code=500,
+        content={"error": "internal_error", "detail": "an unexpected error occurred"},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -122,15 +153,21 @@ async def create_url(req: CreateUrlRequest):
             content={"error": "invalid_request", "detail": url_err},
         )
 
-    # --- custom_alias format validation ---
-    if req.custom_alias is not None and not ALIAS_RE.match(req.custom_alias):
-        return JSONResponse(
-            status_code=400,
-            content={
-                "error": "invalid_request",
-                "detail": "custom_alias may only contain letters, digits, hyphens, and underscores (1–64 characters)",
-            },
-        )
+    # --- custom_alias validation ---
+    if req.custom_alias is not None:
+        if not ALIAS_RE.match(req.custom_alias):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": "invalid_request",
+                    "detail": "custom_alias may only contain letters, digits, hyphens, and underscores (1–64 characters)",
+                },
+            )
+        if req.custom_alias in RESERVED:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "invalid_request", "detail": "alias is reserved"},
+            )
 
     # --- expiration_time parsing and future check ---
     expiration: datetime | None = None
@@ -153,9 +190,9 @@ async def create_url(req: CreateUrlRequest):
     # -----------------------------------------------------------------------
     # Custom alias path — Counter is never called; DB constraint enforces uniqueness.
     # -----------------------------------------------------------------------
-    # Note: depends_on: service_healthy in docker-compose guarantees Postgres is
-    # healthy at *startup* only, not at request time.  A runtime DB outage must
-    # be handled here and returned as 503 rather than an unhandled 500.
+    # Note: depends_on: service_healthy guarantees Postgres is healthy at startup
+    # only, not at request time.  Runtime failures reach _DB_TRANSIENT -> 503;
+    # anything else propagates to the 500 handler.
     if req.custom_alias is not None:
         short_code = req.custom_alias
         try:
@@ -173,7 +210,7 @@ async def create_url(req: CreateUrlRequest):
                     "detail": f"custom_alias '{short_code}' is already taken",
                 },
             )
-        except Exception as exc:
+        except _DB_TRANSIENT as exc:
             log.error("db_error", path="alias", error=str(exc))
             return JSONResponse(
                 status_code=503,
@@ -186,8 +223,8 @@ async def create_url(req: CreateUrlRequest):
 
     # -----------------------------------------------------------------------
     # Auto-code path — get a count from the Counter, base62-encode it, insert.
-    # On unique-constraint violation (a custom alias already occupies that code),
-    # request the next counter value and retry, up to MAX_COLLISION_RETRIES.
+    # On unique-constraint violation OR a RESERVED code, fetch the next count
+    # and retry, up to MAX_COLLISION_RETRIES.
     # -----------------------------------------------------------------------
     else:
         short_code = None
@@ -203,6 +240,19 @@ async def create_url(req: CreateUrlRequest):
                 )
 
             candidate = b62encode(count)
+
+            # Skip reserved codes — treat them the same as a DB collision.
+            if candidate in RESERVED:
+                log.warning("reserved_code_skipped", attempt=attempt, candidate=candidate)
+                if attempt == MAX_COLLISION_RETRIES:
+                    return JSONResponse(
+                        status_code=503,
+                        content={
+                            "error": "service_unavailable",
+                            "detail": "could not mint a unique code after retries; try again",
+                        },
+                    )
+                continue
 
             try:
                 async with _pool.acquire() as conn:
@@ -232,7 +282,7 @@ async def create_url(req: CreateUrlRequest):
                             "detail": "could not mint a unique code after retries; try again",
                         },
                     )
-            except Exception as exc:
+            except _DB_TRANSIENT as exc:
                 log.error("db_error", path="auto", attempt=attempt, error=str(exc))
                 return JSONResponse(
                     status_code=503,
@@ -265,3 +315,12 @@ async def health():
             status_code=503,
             content={"status": "degraded", "detail": "database is unreachable"},
         )
+
+
+# ---------------------------------------------------------------------------
+# Test endpoint — verifies the 500 handler is wired (remove before production)
+# ---------------------------------------------------------------------------
+
+@app.get("/debug/test-error")
+async def test_error():
+    raise RuntimeError("forced error to verify 500 handler")

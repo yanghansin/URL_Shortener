@@ -1,0 +1,5 @@
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+asyncpg==0.30.0
+redis[hiredis]==5.2.1
+structlog==24.4.0

@@ -59,13 +59,19 @@ info:
     Because redirects are served from the root (`/{short_code}`), every
     operational path on this service occupies a short-code slot.  Literal
     paths take routing precedence over `/{short_code}`, so `GET /health`
-    resolves to the health endpoint — but **"health" must also be a reserved
-    word in the Write Service** to prevent a user from registering it as a
-    custom alias, and to guarantee auto-generated base62 codes never collide
-    with it.
+    resolves to the health endpoint — but every reserved path must be enforced
+    **two ways in the Write Service**:
 
-    Any future operational path (e.g. `/metrics`, `/ready`) must be added to
-    the Write Service's reserved-code list at the same time it is added here.
+    1. Rejected as a `custom_alias` → 400 invalid_request.
+    2. Skipped by the auto-code path (treated as a collision; next count fetched).
+
+    Both rules are required.  Reserved words are not safely out of range: short
+    paths are reached quickly — `base62("go") = 2654`, so "go" would be
+    auto-issued after roughly 2 600 URLs.  "health" decodes to ~39 billion
+    (beyond the 1 B design scope), but that is incidental.  The rule must hold
+    for any length, because future reserved paths (e.g. `/ready`, `/metrics`)
+    may be short.  Any new operational path added here must be added to the
+    Write Service RESERVED set at the same time.
 
 servers:
   - url: http://reader:8003
