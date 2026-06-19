@@ -90,16 +90,34 @@ services:
       retries: 5
       start_period: 15s
 
-  # gateway:
-  #   build: ./gateway
-  #   env_file: .env
-  #   ports:
-  #     - "${GATEWAY_PORT:-8000}:8000"
-  #   depends_on:
-  #     writer:
-  #       condition: service_healthy
-  #     reader:
-  #       condition: service_healthy
+  gateway:
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+    env_file: .env
+    ports:
+      - "${GATEWAY_PORT:-8000}:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      writer:
+        condition: service_healthy
+      reader:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  frontend:
+    image: nginx:alpine
+    volumes:
+      - ./frontend:/usr/share/nginx/html:ro
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
 
 volumes:
   postgres_data:

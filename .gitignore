@@ -26,3 +26,6 @@ coverage.xml
 
 # macOS
 .DS_Store
+
+# Claude Code session data
+.claude/

@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>URL Shortener — System Console</title>
+<style>
+/* ── Reset & design tokens ──────────────────────────────────────────── */
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+
+:root {
+  --bg:          #060c18;
+  --surface:     #0b1425;
+  --surface-2:   #0f1c34;
+  --border:      #192d4a;
+  --border-hi:   #1e3a60;
+  --text:        #a8b8cc;
+  --text-dim:    #475c7a;
+  --text-hi:     #d0dff0;
+
+  --accent:      #3a8ef5;
+  --accent-bg:   #0e2040;
+
+  --ok:    #2ea84d; --ok-bg:    #071f12;
+  --3xx:   #3a8ef5; --3xx-bg:   #0a1e3a;
+  --4xx:   #c48b20; --4xx-bg:   #261900;
+  --5xx:   #e03c3c; --5xx-bg:   #250808;
+  --net:   #5a6e8a; --net-bg:   #0a1220;
+
+  --mono:'JetBrains Mono','Fira Code','Cascadia Code',monospace;
+  --sans:-apple-system,BlinkMacSystemFont,'Segoe UI','Inter',system-ui,sans-serif;
+  --r:5px;
+}
+
+html,body{background:var(--bg);color:var(--text);font-family:var(--sans);font-size:13px;line-height:1.5;min-height:100vh}
+
+/* ── Scrollbar ──────────────────────────────────────────────────────── */
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-track{background:var(--surface)}
+::-webkit-scrollbar-thumb{background:var(--border-hi);border-radius:3px}
+
+/* ── Type ───────────────────────────────────────────────────────────── */
+h2{font-size:10px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--text-dim);margin-bottom:10px}
+code,.mono{font-family:var(--mono);font-size:11px}
+a{color:var(--accent)}
+
+/* ── Inputs ─────────────────────────────────────────────────────────── */
+input,select{
+  background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r);
+  color:var(--text-hi);font-family:inherit;font-size:12px;padding:6px 9px;width:100%;
+  outline:none;transition:border-color .12s,box-shadow .12s;
+}
+input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-bg)}
+input::placeholder{color:var(--text-dim)}
+input[type="datetime-local"]{color-scheme:dark}
+
+/* ── Buttons ────────────────────────────────────────────────────────── */
+button{
+  background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r);
+  color:var(--text-hi);cursor:pointer;font-family:inherit;font-size:12px;font-weight:500;
+  padding:6px 12px;transition:background .1s,border-color .1s;white-space:nowrap;
+}
+button:hover{background:var(--border);border-color:var(--border-hi)}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button:disabled{opacity:.45;cursor:not-allowed}
+
+.btn-primary{background:var(--accent-bg);border-color:var(--accent);color:var(--accent)}
+.btn-primary:hover:not(:disabled){background:#142f5c}
+.btn-sm{font-size:11px;padding:4px 8px}
+
+/* ── Top bar ────────────────────────────────────────────────────────── */
+.topbar{
+  display:flex;align-items:center;gap:14px;padding:9px 18px;
+  background:var(--surface);border-bottom:1px solid var(--border);flex-wrap:wrap;
+  position:sticky;top:0;z-index:10;
+}
+.logo{
+  font-family:var(--mono);font-size:12px;font-weight:700;color:var(--accent);
+  letter-spacing:.08em;white-space:nowrap;flex-shrink:0;
+}
+.logo-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);
+  box-shadow:0 0 6px var(--ok);margin-right:6px;vertical-align:middle}
+
+.conn-bar{display:flex;align-items:center;gap:7px;flex:1;min-width:0;flex-wrap:wrap}
+.conn-bar input{max-width:260px;font-family:var(--mono);font-size:11px}
+
+.health-chip{
+  font-family:var(--mono);font-size:11px;font-weight:700;padding:3px 9px;
+  border-radius:100px;border:1px solid var(--border);color:var(--text-dim);
+  white-space:nowrap;min-width:88px;text-align:center;transition:all .2s;
+}
+.health-chip.ok {background:var(--ok-bg); color:var(--ok); border-color:var(--ok)}
+.health-chip.err{background:var(--5xx-bg);color:var(--5xx);border-color:var(--5xx)}
+.health-chip.warn{background:var(--4xx-bg);color:var(--4xx);border-color:var(--4xx)}
+
+/* ── Main grid ──────────────────────────────────────────────────────── */
+.panels{
+  display:grid;grid-template-columns:repeat(3,1fr);gap:12px;
+  padding:14px 16px;max-width:1440px;margin:0 auto;
+}
+@media(max-width:1100px){.panels{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:680px){.panels{grid-template-columns:1fr}}
+
+/* ── Panel ──────────────────────────────────────────────────────────── */
+.panel{
+  background:var(--surface);border:1px solid var(--border);border-radius:6px;
+  padding:14px;display:flex;flex-direction:column;gap:9px;
+}
+.panel-head{display:flex;align-items:center;gap:7px;margin-bottom:2px}
+.pdot{
+  width:7px;height:7px;border-radius:50%;background:var(--border-hi);
+  flex-shrink:0;transition:background .3s,box-shadow .3s;
+}
+.pdot.lit{background:var(--ok);box-shadow:0 0 6px var(--ok)}
+
+.field{display:flex;flex-direction:column;gap:3px}
+.flabel{font-size:10px;color:var(--text-dim);letter-spacing:.07em;text-transform:uppercase}
+
+.btn-row{display:flex;gap:6px;flex-wrap:wrap}
+
+/* ── Result box ─────────────────────────────────────────────────────── */
+.rbox{
+  background:var(--surface-2);border:1px solid var(--border);border-radius:4px;
+  padding:9px;font-size:12px;display:flex;flex-direction:column;gap:5px;
+  max-height:340px;overflow-y:auto;min-height:40px;
+}
+.rbox-empty{color:var(--text-dim);font-size:11px;padding:4px 0;text-align:center}
+
+/* ── Result rows ────────────────────────────────────────────────────── */
+.rrow{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.rkey{color:var(--text-dim);font-size:10px;min-width:84px;flex-shrink:0;letter-spacing:.04em}
+.rval{font-family:var(--mono);word-break:break-all;color:var(--text-hi)}
+.rval.rid{color:var(--accent)}
+
+.raction{display:flex;gap:5px;flex-wrap:wrap;margin-top:2px}
+
+pre.json{
+  background:var(--bg);border:1px solid var(--border);border-radius:4px;
+  padding:7px;font-family:var(--mono);font-size:10.5px;overflow-x:auto;
+  white-space:pre-wrap;word-break:break-all;color:var(--text);
+  max-height:180px;overflow-y:auto;
+}
+details>summary{cursor:pointer;font-size:11px;color:var(--text-dim);user-select:none;list-style:none}
+details>summary::before{content:'▸ '}
+details[open]>summary::before{content:'▾ '}
+details[open]>summary{margin-bottom:5px}
+
+/* ── Alert banners ──────────────────────────────────────────────────── */
+.alert{padding:7px 10px;border-radius:4px;font-size:12px;border:1px solid;line-height:1.5}
+.alert-ok {background:var(--ok-bg); color:var(--ok); border-color:var(--ok)}
+.alert-3xx{background:var(--3xx-bg);color:var(--3xx);border-color:var(--3xx)}
+.alert-4xx{background:var(--4xx-bg);color:var(--4xx);border-color:var(--4xx)}
+.alert-5xx{background:var(--5xx-bg);color:var(--5xx);border-color:var(--5xx)}
+.alert-net{background:var(--net-bg);color:var(--net);border-color:var(--net)}
+
+/* ── Chips ──────────────────────────────────────────────────────────── */
+.chip{
+  font-family:var(--mono);font-size:10.5px;font-weight:700;
+  padding:1px 7px;border-radius:100px;border:1px solid transparent;
+  display:inline-block;line-height:1.7;
+}
+.chip-ok {background:var(--ok-bg); color:var(--ok); border-color:var(--ok)}
+.chip-3xx{background:var(--3xx-bg);color:var(--3xx);border-color:var(--3xx)}
+.chip-4xx{background:var(--4xx-bg);color:var(--4xx);border-color:var(--4xx)}
+.chip-5xx{background:var(--5xx-bg);color:var(--5xx);border-color:var(--5xx)}
+.chip-net{background:var(--net-bg);color:var(--net);border-color:var(--net)}
+
+.mbadge{
+  font-family:var(--mono);font-size:10px;font-weight:700;
+  padding:1px 5px;border-radius:3px;letter-spacing:.03em;display:inline-block;
+}
+.mbadge-GET {background:var(--3xx-bg);color:var(--3xx)}
+.mbadge-POST{background:var(--ok-bg); color:var(--ok)}
+
+/* ── Echo indicator ─────────────────────────────────────────────────── */
+.echo-ok  {color:var(--ok); font-size:11px}
+.echo-warn{color:var(--4xx);font-size:11px}
+.echo-dim {color:var(--text-dim);font-size:11px}
+
+/* ── Divider ────────────────────────────────────────────────────────── */
+hr.div{border:none;border-top:1px solid var(--border);margin:3px 0}
+
+/* ── Hint ───────────────────────────────────────────────────────────── */
+.hint{font-size:10.5px;color:var(--text-dim);line-height:1.45}
+
+/* ── Rate limit sequence ─────────────────────────────────────────────── */
+.seq{display:flex;flex-wrap:wrap;gap:3px;max-height:90px;overflow-y:auto}
+
+/* ── Trace section ──────────────────────────────────────────────────── */
+#trace-section{max-width:1440px;margin:0 auto 28px;padding:0 16px}
+
+.trace-head{
+  display:flex;align-items:center;justify-content:space-between;
+  padding:8px 12px 8px;background:var(--surface);
+  border:1px solid var(--border);border-bottom:none;
+  border-radius:6px 6px 0 0;
+}
+.trace-title{
+  font-family:var(--mono);font-size:11px;font-weight:700;
+  color:var(--accent);letter-spacing:.1em;text-transform:uppercase;
+}
+.trace-meta{display:flex;align-items:center;gap:8px}
+
+.trace-table{
+  background:var(--surface);border:1px solid var(--border);
+  border-radius:0 0 6px 6px;overflow:hidden;
+}
+.trace-body{
+  max-height:300px;overflow-y:auto;
+  font-family:var(--mono);font-size:11px;
+}
+.trace-colhdr{
+  display:grid;
+  grid-template-columns:72px 44px 180px 52px 9fr 74px 46px 28px;
+  gap:8px;padding:5px 12px;
+  background:var(--surface-2);border-bottom:1px solid var(--border);
+  font-size:10px;color:var(--text-dim);letter-spacing:.06em;text-transform:uppercase;
+  position:sticky;top:0;z-index:1;
+}
+.trace-row{
+  display:grid;
+  grid-template-columns:72px 44px 180px 52px 9fr 74px 46px 28px;
+  gap:8px;align-items:center;
+  padding:5px 12px;border-bottom:1px solid var(--border);
+  transition:background .08s;
+}
+.trace-row:last-child{border-bottom:none}
+.trace-row:hover{background:var(--surface-2)}
+
+.tr-time{color:var(--text-dim)}
+.tr-path{color:var(--text-hi);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tr-rid {color:var(--accent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:default}
+.tr-ms  {color:var(--text-dim);text-align:right}
+
+.trace-empty-row{padding:20px;color:var(--text-dim);text-align:center;font-size:11px}
+
+.copybtn{
+  background:none;border:none;color:var(--text-dim);cursor:pointer;
+  font-size:13px;padding:0 2px;line-height:1;transition:color .1s;
+}
+.copybtn:hover{color:var(--accent)}
+.copybtn.done{color:var(--ok)}
+
+/* ── Responsive trace ───────────────────────────────────────────────── */
+@media(max-width:900px){
+  .trace-colhdr,.trace-row{
+    grid-template-columns:60px 40px 1fr 46px;
+    grid-template-rows:auto auto;
+  }
+  .trace-row .tr-rid,.trace-row .tr-ms,.trace-row .copybtn{display:none}
+}
+
+/* ── Loading ────────────────────────────────────────────────────────── */
+.spin::after{
+  content:'';display:inline-block;width:10px;height:10px;
+  border:2px solid var(--border-hi);border-top-color:var(--accent);
+  border-radius:50%;animation:spin .6s linear infinite;vertical-align:middle;margin-left:6px;
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ── Reduced motion ─────────────────────────────────────────────────── */
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}
+}
+</style>
+</head>
+<body>
+
+<!-- ── Top bar ──────────────────────────────────────────────────────── -->
+<header class="topbar" role="banner">
+  <span class="logo"><span class="logo-dot"></span>URL SHORTENER CONSOLE</span>
+  <div class="conn-bar">
+    <label class="flabel" for="gw-url" style="white-space:nowrap">Gateway</label>
+    <input id="gw-url" type="url" value="http://localhost:8000"
+           autocomplete="off" spellcheck="false" aria-label="Gateway base URL"/>
+    <button onclick="checkHealth()" id="health-btn">Check health</button>
+    <span class="health-chip" id="health-chip" aria-live="polite">—</span>
+  </div>
+</header>
+
+<!-- ── Three panels ─────────────────────────────────────────────────── -->
+<main class="panels" role="main">
+
+  <!-- Create ────────────────────────────────────────────────────────── -->
+  <section class="panel" aria-label="Create short URL">
+    <div class="panel-head">
+      <span class="pdot" id="cdot"></span>
+      <h2>Create Short URL</h2>
+    </div>
+
+    <div class="field">
+      <label class="flabel" for="long-url">Long URL <span style="color:var(--5xx)">*</span></label>
+      <input id="long-url" type="url" placeholder="https://very.long/url/here"
+             autocomplete="off" onkeydown="if(event.key==='Enter')createUrl()"/>
+    </div>
+
+    <div class="field">
+      <label class="flabel" for="alias">Custom alias <span style="color:var(--text-dim)">(optional)</span></label>
+      <input id="alias" type="text" placeholder="my-link"
+             autocomplete="off" onkeydown="if(event.key==='Enter')createUrl()"/>
+    </div>
+
+    <div class="field">
+      <label class="flabel" for="expiry">Expiration <span style="color:var(--text-dim)">(optional)</span></label>
+      <input id="expiry" type="datetime-local"/>
+    </div>
+
+    <div class="btn-row">
+      <button class="btn-primary" onclick="createUrl()">POST /urls</button>
+      <button onclick="clearCreate()">Clear</button>
+    </div>
+
+    <div class="rbox" id="create-result" aria-live="polite">
+      <div class="rbox-empty">No request yet</div>
+    </div>
+  </section>
+
+  <!-- Resolve ───────────────────────────────────────────────────────── -->
+  <section class="panel" aria-label="Resolve short code">
+    <div class="panel-head">
+      <span class="pdot" id="rdot"></span>
+      <h2>Resolve Short Code</h2>
+    </div>
+
+    <div class="field">
+      <label class="flabel" for="rcode">Short code</label>
+      <input id="rcode" type="text" placeholder="GL"
+             autocomplete="off" onkeydown="if(event.key==='Enter')resolveCode()"/>
+    </div>
+
+    <div class="btn-row">
+      <button class="btn-primary" onclick="resolveCode()">GET /{code}</button>
+      <button onclick="openCode()">Open in tab ↗</button>
+    </div>
+
+    <p class="hint">
+      Fetched with <code>redirect:&nbsp;'manual'</code>. A cross-origin 302 returns as an
+      <em>opaque redirect</em> — status&nbsp;0, Location unreadable by JS (browser security).
+      "Open in tab" follows the redirect for real.
+    </p>
+
+    <div class="rbox" id="resolve-result" aria-live="polite">
+      <div class="rbox-empty">No request yet</div>
+    </div>
+  </section>
+
+  <!-- Rate-limit hammer ─────────────────────────────────────────────── -->
+  <section class="panel" aria-label="Rate limit tester">
+    <div class="panel-head">
+      <span class="pdot" id="hdot"></span>
+      <h2>Rate Limit Tester</h2>
+    </div>
+
+    <div class="field">
+      <label class="flabel" for="hn">POST /urls to fire sequentially</label>
+      <input id="hn" type="number" value="25" min="1" max="500"/>
+    </div>
+
+    <p class="hint">
+      Write limit: <strong>RATE_LIMIT_WRITE</strong>/60s (default&nbsp;20). After
+      ~20 successes the next requests return 429. Read limit is 200/60s in prod —
+      lower it via <code>RATE_LIMIT_READ</code> to test reads similarly.
+      Each request here consumes write budget.
+    </p>
+
+    <div class="btn-row">
+      <button class="btn-primary" onclick="runHammer()" id="hbtn">Fire requests</button>
+      <button onclick="clearHammer()">Clear</button>
+    </div>
+
+    <div class="rbox" id="hammer-result" aria-live="polite">
+      <div class="rbox-empty">No request yet</div>
+    </div>
+  </section>
+
+</main>
+
+<!-- ── Trace log ────────────────────────────────────────────────────── -->
+<section id="trace-section" aria-label="Request trace log">
+  <div class="trace-head">
+    <span class="trace-title">⬡ Request / Trace Log</span>
+    <div class="trace-meta">
+      <span class="hint" id="tcount">0 requests</span>
+      <button class="btn-sm" onclick="clearTrace()">Clear</button>
+    </div>
+  </div>
+  <div class="trace-table" role="table" aria-label="Request trace">
+    <div class="trace-colhdr" role="row">
+      <span>Time</span><span>Method</span><span>Path</span><span>Status</span>
+      <span>X-Request-Id</span><span>Echo</span><span>Latency</span><span></span>
+    </div>
+    <div class="trace-body" id="trace-body">
+      <div class="trace-empty-row">No requests yet — use the panels above</div>
+    </div>
+  </div>
+</section>
+
+<script>
+'use strict';
+
+/* ── State ─────────────────────────────────────────────────────────── */
+const traceLog = [];   // newest first
+let hammerRunning = false;
+
+/* ── UUID v4 with fallback for non-secure contexts ─────────────────── */
+function uuid4() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  /* Fallback: RFC 4122 v4 via Math.random — adequate for a dev console. */
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const r = Math.random() * 16 | 0;
+    return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+  });
+}
+
+/* ── Helpers ────────────────────────────────────────────────────────── */
+function gw() { return document.getElementById('gw-url').value.replace(/\/$/, ''); }
+
+function esc(s) {
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+function statusClass(status, type) {
+  if (type === 'opaqueredirect') return '3xx';
+  if (!status || type === 'error') return 'net';
+  if (status >= 500) return '5xx';
+  if (status >= 400) return '4xx';
+  if (status >= 300) return '3xx';
+  return 'ok';
+}
+
+function statusLabel(status, type) {
+  if (type === 'opaqueredirect') return '302';
+  if (!status) return 'ERR';
+  return String(status);
+}
+
+function chipHtml(status, type) {
+  const c = statusClass(status, type);
+  return `<span class="chip chip-${c}">${esc(statusLabel(status, type))}</span>`;
+}
+
+function now() {
+  const d = new Date();
+  return d.toTimeString().slice(0, 8) + '.' + String(d.getMilliseconds()).padStart(3, '0');
+}
+
+function prettyJson(o) {
+  try { return JSON.stringify(o, null, 2); } catch { return String(o); }
+}
+
+async function copyText(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+    if (btn) {
+      const orig = btn.textContent;
+      btn.textContent = '✓';
+      btn.classList.add('done');
+      setTimeout(() => { btn.textContent = orig; btn.classList.remove('done'); }, 1200);
+    }
+  } catch { /* not available */ }
+}
+
+/* ── Core fetch wrapper ─────────────────────────────────────────────── */
+async function apiFetch(method, path, { body = null, redirect = 'follow' } = {}) {
+  const rid = uuid4();
+  const url = gw() + path;
+  const headers = { 'X-Request-Id': rid };
+  if (body !== null) headers['Content-Type'] = 'application/json';
+
+  const t0 = performance.now();
+  let resp = null, data = null, fetchErr = null;
+
+  try {
+    resp = await fetch(url, {
+      method,
+      headers,
+      redirect,
+      ...(body !== null ? { body: JSON.stringify(body) } : {}),
+    });
+    if (resp.type !== 'opaqueredirect') {
+      try { data = await resp.json(); } catch { /* non-JSON */ }
+    }
+  } catch (e) {
+    fetchErr = e;
+  }
+
+  const ms = Math.round(performance.now() - t0);
+  const echoedId = resp ? resp.headers.get('X-Request-Id') : null;
+
+  addTrace({ method, path, rid, echoedId, resp, fetchErr, ms });
+
+  return { resp, data, rid, echoedId, error: fetchErr, ms };
+}
+
+/* ── Network error HTML ─────────────────────────────────────────────── */
+function netErrHtml(err) {
+  return `<div class="alert alert-net">
+    <strong>Network / fetch error — couldn't reach the gateway.</strong><br>
+    If the gateway is running, this is almost certainly a <strong>CORS</strong> problem.
+    Verify CORSMiddleware is enabled and the gateway URL below matches the running port.<br>
+    <code style="display:block;margin-top:4px;font-size:10px;word-break:break-all">${esc(err?.message ?? String(err))}</code>
+  </div>`;
+}
+
+/* ── Trace log ──────────────────────────────────────────────────────── */
+function addTrace({ method, path, rid, echoedId, resp, fetchErr, ms }) {
+  traceLog.unshift({
+    t: now(), method, path, rid, echoedId,
+    status: resp?.status ?? 0,
+    type: resp?.type ?? (fetchErr ? 'error' : 'unknown'),
+    ms,
+    err: fetchErr,
+  });
+  renderTrace();
+}
+
+function renderTrace() {
+  const el = document.getElementById('trace-body');
+  const n = traceLog.length;
+  document.getElementById('tcount').textContent = `${n} request${n !== 1 ? 's' : ''}`;
+
+  if (!n) {
+    el.innerHTML = '<div class="trace-empty-row">No requests yet — use the panels above</div>';
+    return;
+  }
+
+  el.innerHTML = traceLog.map(e => {
+    const cls = e.err ? 'net' : statusClass(e.status, e.type);
+    const label = e.err ? 'ERR' : statusLabel(e.status, e.type);
+    const echoed = !e.err && e.echoedId === e.rid;
+    const echoLabel = e.err ? '—' : (e.echoedId ? (echoed ? '✓ echoed' : '≠ differs') : '— none');
+    const echoClass = e.echoedId ? (echoed ? 'echo-ok' : 'echo-warn') : 'echo-dim';
+    const ridShort = e.rid.slice(0, 8) + '…';
+
+    return `<div class="trace-row" role="row">
+      <span class="tr-time">${esc(e.t)}</span>
+      <span class="mbadge mbadge-${esc(e.method)}">${esc(e.method)}</span>
+      <span class="tr-path" title="${esc(e.path)}">${esc(e.path)}</span>
+      <span class="chip chip-${cls}">${esc(label)}</span>
+      <span class="tr-rid" title="${esc(e.rid)}">${esc(ridShort)}</span>
+      <span class="${echoClass}">${esc(echoLabel)}</span>
+      <span class="tr-ms">${e.ms}ms</span>
+      <button class="copybtn" onclick="copyText('${esc(e.rid)}',this)"
+              title="Copy X-Request-Id: ${esc(e.rid)}" aria-label="Copy X-Request-Id">⧉</button>
+    </div>`;
+  }).join('');
+}
+
+function clearTrace() {
+  traceLog.length = 0;
+  renderTrace();
+}
+
+/* ── Health ─────────────────────────────────────────────────────────── */
+async function checkHealth() {
+  const chip = document.getElementById('health-chip');
+  chip.textContent = '…';
+  chip.className = 'health-chip';
+
+  const { resp, error } = await apiFetch('GET', '/health');
+
+  if (error) {
+    chip.textContent = 'UNREACHABLE';
+    chip.className = 'health-chip err';
+    return;
+  }
+  if (resp.ok) {
+    chip.textContent = '200 OK';
+    chip.className = 'health-chip ok';
+  } else {
+    chip.textContent = String(resp.status);
+    chip.className = 'health-chip warn';
+  }
+}
+
+/* ── Create ─────────────────────────────────────────────────────────── */
+async function createUrl() {
+  const longUrl = document.getElementById('long-url').value.trim();
+  if (!longUrl) {
+    document.getElementById('create-result').innerHTML =
+      '<div class="alert alert-4xx">Long URL is required</div>';
+    return;
+  }
+
+  const alias  = document.getElementById('alias').value.trim() || null;
+  const expRaw = document.getElementById('expiry').value;
+  let expiration = null;
+  if (expRaw) {
+    try { expiration = new Date(expRaw).toISOString(); } catch {}
+  }
+
+  const body = { url: longUrl };
+  if (alias)      body.custom_alias    = alias;
+  if (expiration) body.expiration_time = expiration;
+
+  const res = document.getElementById('create-result');
+  const dot = document.getElementById('cdot');
+  res.innerHTML = '<div class="rbox-empty spin">Sending</div>';
+  dot.classList.remove('lit');
+
+  const { resp, data, rid, echoedId, error } = await apiFetch('POST', '/urls', { body });
+
+  if (error) { res.innerHTML = netErrHtml(error); return; }
+
+  const s = resp.status;
+  const cls = statusClass(s, resp.type);
+  dot.classList.toggle('lit', s === 201);
+
+  if (s === 201) {
+    /* Auto-fill resolve panel with the new code if the field is empty. */
+    const rcodeEl = document.getElementById('rcode');
+    if (!rcodeEl.value) rcodeEl.value = data.short_code;
+
+    const idMatch = echoedId === rid;
+    res.innerHTML = `
+      <div class="rrow">
+        <span class="rkey">Status</span>
+        <span>${chipHtml(s, resp.type)} <strong>Created</strong></span>
+      </div>
+      <hr class="div">
+      <div class="rrow">
+        <span class="rkey">short_code</span>
+        <code class="rval">${esc(data.short_code)}</code>
+      </div>
+      <div class="rrow">
+        <span class="rkey">short_url</span>
+        <code class="rval">${esc(data.short_url)}</code>
+      </div>
+      <div class="raction">
+        <button class="btn-sm" onclick="copyText('${esc(data.short_url)}',this)">⧉ Copy URL</button>
+        <button class="btn-sm" onclick="window.open('${esc(data.short_url)}','_blank')">↗ Open</button>
+      </div>
+      ${data.expiration_time
+        ? `<div class="rrow"><span class="rkey">expires</span><code class="rval">${esc(data.expiration_time)}</code></div>`
+        : ''}
+      <hr class="div">
+      <div class="rrow">
+        <span class="rkey">X-Request-Id</span>
+        <code class="rval rid" title="${esc(rid)}">${esc(rid)}</code>
+      </div>
+      <div class="rrow">
+        <span class="rkey">Echoed</span>
+        <span class="${idMatch ? 'echo-ok' : 'echo-warn'}">
+          ${idMatch ? '✓ same ID echoed on response' : echoedId ? `⚠ different: ${esc(echoedId)}` : '— not echoed'}
+        </span>
+      </div>
+      <details>
+        <summary>Full JSON</summary>
+        <pre class="json">${esc(prettyJson(data))}</pre>
+      </details>`;
+  } else {
+    const retryAfter = resp.headers.get('Retry-After');
+    res.innerHTML = `
+      <div class="alert alert-${cls}">
+        ${chipHtml(s, resp.type)}
+        <strong>${esc(data?.error ?? '')}</strong> — ${esc(data?.detail ?? '')}
+        ${retryAfter ? `<br>Retry-After: <strong>${esc(retryAfter)} s</strong>` : ''}
+      </div>
+      <hr class="div">
+      <div class="rrow">
+        <span class="rkey">X-Request-Id</span>
+        <code class="rval rid">${esc(rid)}</code>
+      </div>
+      <details style="margin-top:4px">
+        <summary>Full JSON</summary>
+        <pre class="json">${esc(prettyJson(data))}</pre>
+      </details>`;
+  }
+}
+
+function clearCreate() {
+  ['long-url','alias','expiry'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('create-result').innerHTML = '<div class="rbox-empty">No request yet</div>';
+  document.getElementById('cdot').classList.remove('lit');
+}
+
+/* ── Resolve ────────────────────────────────────────────────────────── */
+async function resolveCode() {
+  const code = document.getElementById('rcode').value.trim();
+  if (!code) {
+    document.getElementById('resolve-result').innerHTML =
+      '<div class="alert alert-4xx">Enter a short code</div>';
+    return;
+  }
+
+  const res = document.getElementById('resolve-result');
+  const dot = document.getElementById('rdot');
+  res.innerHTML = '<div class="rbox-empty spin">Fetching</div>';
+  dot.classList.remove('lit');
+
+  const { resp, data, rid, echoedId, error } =
+    await apiFetch('GET', `/${code}`, { redirect: 'manual' });
+
+  if (error) { res.innerHTML = netErrHtml(error); return; }
+
+  const isOpaque = resp.type === 'opaqueredirect';
+  const s = resp.status;
+  const cls = statusClass(s, resp.type);
+  dot.classList.toggle('lit', isOpaque || s < 400);
+
+  if (isOpaque) {
+    res.innerHTML = `
+      <div class="alert alert-3xx">
+        ${chipHtml(302, 'opaqueredirect')} <strong>Resolves — 302 redirect detected</strong>
+      </div>
+      <div class="rrow" style="margin-top:6px">
+        <span class="rkey">Location</span>
+        <span class="hint">
+          Not readable in-page — opaque redirect: the browser hides the target URL
+          for cross-origin redirects fetched with <code>redirect:'manual'</code>.
+          Use <strong>Open in tab</strong> to follow it for real.
+        </span>
+      </div>
+      <hr class="div">
+      <div class="rrow">
+        <span class="rkey">X-Request-Id</span>
+        <code class="rval rid" title="${esc(rid)}">${esc(rid)}</code>
+      </div>
+      <div class="rrow">
+        <span class="rkey">Echoed</span>
+        <span class="${echoedId === rid ? 'echo-ok' : 'echo-dim'}">
+          ${echoedId === rid ? '✓ echoed' : '— not readable on opaque response'}
+        </span>
+      </div>`;
+  } else {
+    const retryAfter = resp.headers.get('Retry-After');
+    res.innerHTML = `
+      <div class="alert alert-${cls}">
+        ${chipHtml(s, resp.type)}
+        <strong>${esc(data?.error ?? '')}</strong> — ${esc(data?.detail ?? '')}
+        ${retryAfter ? `<br>Retry-After: <strong>${esc(retryAfter)} s</strong>` : ''}
+      </div>
+      <hr class="div">
+      <div class="rrow">
+        <span class="rkey">X-Request-Id</span>
+        <code class="rval rid" title="${esc(rid)}">${esc(rid)}</code>
+      </div>
+      <div class="rrow">
+        <span class="rkey">Echoed</span>
+        <span class="${echoedId === rid ? 'echo-ok' : 'echo-warn'}">
+          ${echoedId === rid ? '✓ echoed' : echoedId ? `⚠ different: ${esc(echoedId)}` : '— none'}
+        </span>
+      </div>
+      ${data ? `<details style="margin-top:4px"><summary>Full JSON</summary><pre class="json">${esc(prettyJson(data))}</pre></details>` : ''}`;
+  }
+}
+
+function openCode() {
+  const code = document.getElementById('rcode').value.trim();
+  if (code) window.open(`${gw()}/${code}`, '_blank');
+}
+
+/* ── Rate-limit hammer ──────────────────────────────────────────────── */
+async function runHammer() {
+  if (hammerRunning) return;
+  const n = Math.max(1, Math.min(500, parseInt(document.getElementById('hn').value) || 25));
+  const res  = document.getElementById('hammer-result');
+  const btn  = document.getElementById('hbtn');
+  const dot  = document.getElementById('hdot');
+
+  hammerRunning = true;
+  btn.disabled  = true;
+  btn.textContent = 'Firing…';
+  dot.classList.remove('lit');
+
+  const results = [];
+  res.innerHTML = '<div class="rbox-empty spin">Firing</div>';
+
+  for (let i = 0; i < n; i++) {
+    const { resp, error } = await apiFetch('POST', '/urls', {
+      body: { url: `https://hammer.test/r${i + 1}` },
+    });
+    const s  = resp?.status ?? 0;
+    const t  = resp?.type   ?? 'error';
+    const ra = resp?.headers?.get?.('Retry-After') ?? null;
+    results.push({ s, t, ra, error });
+
+    const first429 = results.findIndex(r => r.s === 429);
+    const seqHtml  = results.map(r =>
+      `<span class="chip chip-${statusClass(r.s, r.t)} btn-sm">${esc(statusLabel(r.s, r.t))}</span>`
+    ).join('');
+
+    let summary = '';
+    if (error) {
+      summary = `<div class="alert alert-net" style="margin-top:7px">Network error at #${i+1}: ${esc(error.message)}</div>`;
+    } else if (first429 >= 0) {
+      const ra0 = results[first429].ra;
+      summary = `<div class="alert alert-4xx" style="margin-top:7px">
+        429 started at request <strong>#${first429+1}</strong> of ${results.length} fired.
+        ${ra0 ? `Retry-After: <strong>${esc(ra0)} s</strong>` : ''}
+      </div>`;
+    }
+
+    res.innerHTML = `<div class="seq">${seqHtml}</div>${summary}`;
+
+    if (s === 429 || error) break;
+  }
+
+  dot.classList.add('lit');
+  hammerRunning = false;
+  btn.disabled  = false;
+  btn.textContent = 'Fire requests';
+}
+
+function clearHammer() {
+  document.getElementById('hammer-result').innerHTML = '<div class="rbox-empty">No request yet</div>';
+  document.getElementById('hdot').classList.remove('lit');
+}
+</script>
+</body>
+</html>

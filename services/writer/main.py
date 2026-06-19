@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from shared.base62 import encode as b62encode
 from shared.logging import configure_logging
-from shared.request_id import RequestIdMiddleware
+from shared.request_id import REQUEST_ID_HEADER, RequestIdMiddleware
 
 configure_logging()
 log = structlog.get_logger()
@@ -129,8 +129,15 @@ def _parse_expiration(raw: str) -> datetime:
 
 async def _get_next_count() -> int | None:
     """Request a single count from the Counter service. Returns None on failure."""
+    # Forward the current request's trace ID so Counter logs are traceable
+    # to the same originating client request end-to-end.
+    headers = {}
+    if rid := structlog.contextvars.get_contextvars().get("request_id"):
+        headers[REQUEST_ID_HEADER] = rid
     try:
-        resp = await _http.post(f"{COUNTER_URL}/allocate", json={"size": 1})
+        resp = await _http.post(
+            f"{COUNTER_URL}/allocate", json={"size": 1}, headers=headers
+        )
         resp.raise_for_status()
         return resp.json()["start"]
     except Exception as exc:
